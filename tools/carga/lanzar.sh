@@ -67,12 +67,12 @@ for NIVEL in "${NIVELES[@]}"; do
     ssh -o BatchMode=yes "$LANDING_SSH" "runuser -u postgres -- psql -qd $COPIA_DB -c 'TRUNCATE contact_messages, flag_solves, visit_steps'" 2>/dev/null
   fi
   INICIO=$(date +%s)
-  echo "== $NOMBRE ($(date +%H:%M:%S))"
+  echo "== $NOMBRE ($(date +%H:%M:%S))  en vivo: http://localhost:${PANEL_PUERTO:-5665} en el portatil"
   muestras > "$DIR/$NOMBRE.metricas.csv" &
   PM=$!
   # shellcheck disable=SC2029
   ssh -o BatchMode=yes "$MAC" "cd ~/k6-pruebas && ulimit -n 20000 2>/dev/null || ulimit -n 10240; mkdir -p resultados &&
-    K6_WEB_DASHBOARD=true K6_WEB_DASHBOARD_PORT=-1 K6_WEB_DASHBOARD_EXPORT=resultados/$NOMBRE.html \
+    K6_WEB_DASHBOARD=true K6_WEB_DASHBOARD_PORT=${PANEL_PUERTO:-5665} K6_WEB_DASHBOARD_PERIOD=2s K6_WEB_DASHBOARD_EXPORT=resultados/$NOMBRE.html \
     K6_NO_USAGE_REPORT=true \
     BASE='$BASE' HOST_IP='$HOST_IP' ESCRIBE=$ESCRIBE IPS=$IPS NIVEL=$NIVEL DURACION=$DURACION \
     ESCENARIO=$ESCENARIO ATAQUE='$ATAQUE' DESTINO=$DESTINO INICIO=$INICIO ETIQUETA='$ETIQUETA' \

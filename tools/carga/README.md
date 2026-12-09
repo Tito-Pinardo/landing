@@ -28,6 +28,9 @@ tools/carga/lanzar.sh abuso copia 100 500 1000 -a visitas
 python3 tools/carga/informe.py ~/carga-resultados/AAAAMMDD
 ```
 
+Mientras corre cada escalón, su panel en vivo está en `http://localhost:5665` del
+portátil (`PANEL_PUERTO` para otro puerto).
+
 Opciones: `-d 60s` duración de cada escalón, `-e texto` etiqueta (p. ej.
 «antes» / «después» de una optimización), `PAUSA=20` segundos entre escalones.
 Si un escalón pasa del 50 % de fallos, no sube más.
