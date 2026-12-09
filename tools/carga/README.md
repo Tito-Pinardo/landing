@@ -1,7 +1,8 @@
 # Pruebas de carga (k6)
 
 Pruebas de rendimiento, saturación y abuso de la landing **desde dentro de
-casa**: k6 corre en un portátil de la red local y ataca la landing directa,
+casa**: k6 corre en otra máquina de la red local (macOS, Windows o Linux)
+y ataca la landing directa,
 una copia de pruebas o el proxy inverso interno. Nada sale a internet ni pasa
 por Cloudflare.
 
@@ -11,7 +12,7 @@ por Cloudflare.
 | `escenarios/formularios.js` | Usuarios que entran, escriben y mandan el formulario de contacto. Solo contra la copia. |
 | `escenarios/saturacion.js` | Peticiones por segundo fijas y sin pausas (mezcla de páginas y estáticos), para encontrar el codo. |
 | `escenarios/abuso.js` | Pruebas malintencionadas (`-a`): `visitas`, `form_una_ip`, `form_muchas_ip`, `cuerpo_grande`, `json_roto`, `paginas_404`, `og`, `flags`. Solo contra la copia. |
-| `lanzar.sh` | Lanza un escenario en el portátil por escalones y mientras toma muestras de CPU/RAM de los servidores y del router. |
+| `lanzar.sh` | Lanza un escenario en el generador por escalones y mientras toma muestras de CPU/RAM de los servidores y del router. |
 | `informe.py` | Junta todos los escalones en un HTML con gráficas para comparar según sube la carga y según el tipo de carga. |
 | `muestras.py` | En el host: CPU (cgroup) y RAM de los CT y CPU del router cada segundo (lo lanza `lanzar.sh`). |
 
@@ -65,11 +66,36 @@ DIRECTO_REAL=http://<landing>:8080
 DIRECTO_COPIA=http://<landing>:8081
 TRAEFIK_URL=https://titopinardogutierrez.com
 TRAEFIK_IP=<proxy interno>
-PVE=root@<host>                 # para las muestras (pvesh)
+PVE=root@<host>                 # para las muestras (muestras.py)
 CT_LANDING=<id>  CT_TRAEFIK=<id>
 ROUTER_IP=<router>  ROUTER_HUELLA=<sha256 del certificado>
 LANDING_SSH=root@<landing>  COPIA_DB=landing_pruebas
 ```
 
-k6 en el portátil: el binario oficial de la release (comprobar la suma con
-`k6-vX.Y.Z-checksums.txt`) en `~/k6-pruebas/bin/k6`.
+k6 en el generador: el binario oficial de la release (comprobar la suma con
+`k6-vX.Y.Z-checksums.txt`) en `~/k6-pruebas/bin/k6` (`k6.exe` en Windows).
+
+### Generador
+
+Por defecto k6 corre en `$MAC` (macOS). Para otro, un segundo fichero que
+lee el primero y se pasa con `CARGA_ENV`:
+
+```sh
+# ~/.config/carga-windows.env
+source ~/.config/carga.env
+GEN=usuario@pc       # OpenSSH Server de Windows; cmd.exe como shell
+GEN_SO=windows
+```
+
+`GEN_SO=linux` para un Linux (por ejemplo el propio host, que no tiene el
+cable de por medio). `MAXVUS` sube el techo de usuarios virtuales de
+`saturacion` y `abuso` (4000 por defecto).
+
+```bash
+CARGA_ENV=~/.config/carga-windows.env ./lanzar.sh saturacion copia 2000 4000 6000
+```
+
+**Qué limita a quién** (09-12): por WiFi y VPN un portátil no pasa de ~2000
+pet/s; por cable de 1 Gbps, ~6000 páginas/s (el cable lleno; la landing a
+menos de un núcleo). Antes de medir, mirar la carga del host (`uptime`): con
+el host ocupado las cifras no valen.
