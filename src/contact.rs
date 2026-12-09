@@ -168,7 +168,10 @@ fn valid_email(email: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Limit {
     Ok,
-    Exceeded,
+    /// Esta IP ya ha mandado lo que puede.
+    Ip,
+    /// Entre todas, el tope de la hora.
+    Global,
 }
 
 /// Comprueba los límites con una sola consulta (usa los índices por
@@ -188,9 +191,13 @@ pub async fn check_limits(db: &PgPool, ip_hash: &[u8]) -> sqlx::Result<Limit> {
     .fetch_one(db)
     .await?;
 
-    let exceeded =
-        row.ip_hour >= PER_IP_HOUR || row.ip_day >= PER_IP_DAY || row.global_hour >= GLOBAL_HOUR;
-    Ok(if exceeded { Limit::Exceeded } else { Limit::Ok })
+    Ok(if row.global_hour >= GLOBAL_HOUR {
+        Limit::Global
+    } else if row.ip_hour >= PER_IP_HOUR || row.ip_day >= PER_IP_DAY {
+        Limit::Ip
+    } else {
+        Limit::Ok
+    })
 }
 
 pub async fn insert(
@@ -359,5 +366,84 @@ mod tests {
         assert!(!f.is_spam_trap());
         f.website = "http://spam".into();
         assert!(f.is_spam_trap());
+    }
+}
+
+/// Lo último que dijo la base sobre los límites, para no preguntarle otra
+/// vez lo mismo: si una IP (o todas) ya estaba en el tope, los envíos de los
+/// próximos [`Blocked::FOR`] se rechazan sin consultarla. Una inundación de
+/// formularios ya no le cuesta una consulta por envío a la base (prueba de
+/// carga con k6). La base sigue mandando: lo que no está aquí se le
+/// pregunta.
+#[derive(Default)]
+pub struct Blocked {
+    inner: std::sync::Mutex<BlockedInner>,
+}
+
+#[derive(Default)]
+struct BlockedInner {
+    global_until: Option<std::time::Instant>,
+    ips: std::collections::HashMap<[u8; 32], std::time::Instant>,
+}
+
+impl Blocked {
+    pub const FOR: std::time::Duration = std::time::Duration::from_secs(60);
+    /// Tope de IPs recordadas (una inundación desde muchas IPs no hace
+    /// crecer esto sin fin).
+    const MAX_IPS: usize = 10_000;
+
+    /// ¿Se sabe ya que este envío no cabe?
+    pub fn known(&self, ip_hash: &[u8; 32]) -> bool {
+        let now = std::time::Instant::now();
+        let mut b = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if b.global_until.is_some_and(|t| t > now) {
+            return true;
+        }
+        match b.ips.get(ip_hash) {
+            Some(t) if *t > now => true,
+            Some(_) => {
+                b.ips.remove(ip_hash);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Apunta lo que ha dicho la base.
+    pub fn remember(&self, ip_hash: &[u8; 32], limit: &Limit) {
+        let until = std::time::Instant::now() + Self::FOR;
+        let mut b = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match limit {
+            Limit::Ok => {}
+            Limit::Global => b.global_until = Some(until),
+            Limit::Ip => {
+                if b.ips.len() >= Self::MAX_IPS {
+                    let now = std::time::Instant::now();
+                    b.ips.retain(|_, t| *t > now);
+                }
+                if b.ips.len() < Self::MAX_IPS {
+                    b.ips.insert(*ip_hash, until);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod blocked_tests {
+    use super::{Blocked, Limit};
+
+    #[test]
+    fn remembers_what_the_database_said() {
+        let b = Blocked::default();
+        let (a, z) = ([1u8; 32], [2u8; 32]);
+        assert!(!b.known(&a), "sin saber nada, se pregunta a la base");
+        b.remember(&a, &Limit::Ok);
+        assert!(!b.known(&a));
+        b.remember(&a, &Limit::Ip);
+        assert!(b.known(&a), "esa IP ya está en el tope");
+        assert!(!b.known(&z), "otra IP no");
+        b.remember(&z, &Limit::Global);
+        assert!(b.known(&[3u8; 32]), "con el tope global, nadie");
     }
 }

@@ -80,6 +80,27 @@ pub fn minified_assets() -> Vec<(String, Bytes, String)> {
         .collect()
 }
 
+/// Lo que se sirve comprimido de `static/`: CSS y JS minificados (los
+/// `.min.js` ya lo vienen) y SVG, cada uno comprimido una vez.
+fn precompressed_assets() -> std::collections::HashMap<String, Page> {
+    let mut out: std::collections::HashMap<String, Page> = minified_assets()
+        .into_iter()
+        .map(|(name, body, _)| (name, Page::from_bytes(body)))
+        .collect();
+    for name in Assets::iter() {
+        if (name.ends_with(".min.js") || name.ends_with(".svg"))
+            && !out.contains_key(&*name)
+            && let Some(f) = Assets::get(&name)
+        {
+            out.insert(
+                name.into_owned(),
+                Page::from_bytes(Bytes::from(f.data.into_owned())),
+            );
+        }
+    }
+    out
+}
+
 /// (fecha de la actividad con la que se pintó, página).
 type ReposCached = (Option<time::OffsetDateTime>, Page);
 
@@ -90,8 +111,8 @@ struct Inner {
     cfg: Config,
     content: Content,
     asset_v: String,
-    /// CSS y JS ya minificados: ruta → (cuerpo, etag).
-    min_assets: std::collections::HashMap<String, (Bytes, String)>,
+    /// CSS, JS y SVG ya minificados y comprimidos: ruta → página.
+    min_assets: std::collections::HashMap<String, Page>,
     pages: [Page; 2],
     /// Unidades del rack: (id, página en cada idioma).
     units: Vec<(String, [Page; 2])>,
@@ -107,11 +128,15 @@ struct Inner {
     http: reqwest::Client,
     live: Live,
     wake_notifier: Arc<Notify>,
+    /// Límites del formulario ya superados, para no preguntar a la base.
+    contact_blocked: contact::Blocked,
     /// Visitas contadas en memoria, pendientes de volcar a la base.
     visits: Arc<crate::visits::Visits>,
     /// Imágenes para compartir: se dibujan al pedirlas y se quedan aquí.
     og: crate::og::Og,
     og_cache: crate::og::Cache,
+    /// Turno para dibujar imágenes para compartir (una a la vez).
+    og_render: tokio::sync::Mutex<()>,
     /// Página /repos/ de cada idioma con la fecha de la actividad con la que
     /// se pintó: se repinta cuando el host publica otra.
     repos: std::sync::RwLock<[Option<ReposCached>; 2]>,
@@ -199,10 +224,7 @@ impl AppState {
             blog,
             blog_index,
             repos: std::sync::RwLock::new([None, None]),
-            min_assets: minified_assets()
-                .into_iter()
-                .map(|(name, body, etag)| (name, (body, etag)))
-                .collect(),
+            min_assets: precompressed_assets(),
             articles,
             not_found,
             canary,
@@ -211,9 +233,50 @@ impl AppState {
             live,
             wake_notifier,
             visits: Default::default(),
+            contact_blocked: Default::default(),
             og: crate::og::Og::new(),
             og_cache: Default::default(),
+            og_render: Default::default(),
         })))
+    }
+
+    /// Comprime todas las páginas y recursos fijos de una vez (al arrancar,
+    /// en un hilo aparte): así ninguna visita espera a que se compriman.
+    pub fn warm(&self) {
+        let i = &self.0;
+        let pages = i
+            .pages
+            .iter()
+            .chain(i.units.iter().flat_map(|(_, p)| p.iter()))
+            .chain(i.blog.iter())
+            .chain(i.blog_index.iter())
+            .chain(i.articles.iter().flat_map(|(_, _, p)| p.iter()))
+            .chain(i.not_found.iter())
+            .chain(i.min_assets.values());
+        for page in pages {
+            page.warm();
+        }
+        // Y las imágenes para compartir de cada unidad y artículo.
+        let c = &i.content;
+        let ids = c
+            .units
+            .iter()
+            .map(|u| ("unit", u.id.as_str()))
+            .chain(c.articles.iter().map(|a| ("blog", a.slug.as_str())));
+        for (kind, id) in ids {
+            for lang in Lang::ALL {
+                let key = format!("{}/{kind}/{id}.png", lang.code());
+                if i.og_cache.lock().is_ok_and(|c| c.contains_key(&key)) {
+                    continue;
+                }
+                if let Some(card) = crate::og::Card::of(c, lang, kind, id)
+                    && let Ok(png) = i.og.png(&card)
+                    && let Ok(mut cache) = i.og_cache.lock()
+                {
+                    cache.insert(key, Bytes::from(png));
+                }
+            }
+        }
     }
 
     /// El contador de visitas, para volcarlo a la base (`main`).
@@ -503,19 +566,32 @@ async fn repos_page(
 }
 
 fn serve_page(page: &Page, req: &HeaderMap, cache: &'static str) -> Response {
-    let etag = HeaderValue::from_str(&page.etag).expect("etag válido");
+    serve_precompressed(page, req, "text/html; charset=utf-8", cache)
+}
+
+/// Respuesta de algo ya comprimido al crearlo (`Page`): la variante que
+/// acepte el cliente, o 304 si ya la tiene. La capa de compresión no toca
+/// lo que ya lleva `Content-Encoding`.
+fn serve_precompressed(page: &Page, req: &HeaderMap, mime: &str, cache: &'static str) -> Response {
+    let accept = req
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
+    let (body, encoding, etag) = page.variant(render::Encoding::pick(accept));
+    let etag = HeaderValue::from_str(&etag).expect("etag válido");
     let mut res = if req.get(header::IF_NONE_MATCH) == Some(&etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            page.body.clone(),
-        )
-            .into_response()
+        let mut r = ([(header::CONTENT_TYPE, mime.to_owned())], body).into_response();
+        if let Some(e) = encoding {
+            r.headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static(e));
+        }
+        r
     };
-    res.headers_mut().insert(header::ETAG, etag);
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    let h = res.headers_mut();
+    h.insert(header::ETAG, etag);
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     res
 }
 
@@ -556,15 +632,6 @@ async fn asset(
     let Some(file) = Assets::get(&path) else {
         return not_found(State(st), headers).await;
     };
-    // CSS y JS, ya minificados al arrancar; el resto, tal cual.
-    let (body, etag) = match st.0.min_assets.get(&path) {
-        Some((body, etag)) => (body.clone(), etag.clone()),
-        None => (
-            Bytes::from(file.data.into_owned()),
-            format!("\"{}\"", &hex::encode(file.metadata.sha256_hash())[..16]),
-        ),
-    };
-    let etag = HeaderValue::from_str(&etag).expect("etag");
     let versioned = query.is_some_and(|q| q.starts_with("v="));
     let cache = if versioned {
         "public, max-age=31536000, immutable"
@@ -573,11 +640,22 @@ async fn asset(
     } else {
         "public, max-age=3600"
     };
+    // CSS, JS y SVG: ya minificados y comprimidos al arrancar.
+    if let Some(page) = st.0.min_assets.get(&path) {
+        return serve_precompressed(page, &headers, file.metadata.mimetype(), cache);
+    }
+    // El resto (imágenes, PDF), tal cual.
+    let etag = format!("\"{}\"", &hex::encode(file.metadata.sha256_hash())[..16]);
+    let etag = HeaderValue::from_str(&etag).expect("etag");
     let mut res = if headers.get(header::IF_NONE_MATCH) == Some(&etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let mime = file.metadata.mimetype();
-        ([(header::CONTENT_TYPE, mime.to_owned())], Body::from(body)).into_response()
+        (
+            [(header::CONTENT_TYPE, mime.to_owned())],
+            Body::from(file.data.into_owned()),
+        )
+            .into_response()
     };
     res.headers_mut().insert(header::ETAG, etag);
     res.headers_mut()
@@ -603,19 +681,29 @@ async fn og_image(
     let png = match cached {
         Some(png) => png,
         None => {
-            let st2 = st.clone();
-            // Dibujar cuesta unos milisegundos de CPU: fuera del bucle de tokio.
-            match tokio::task::spawn_blocking(move || st2.0.og.png(&card)).await {
-                Ok(Ok(png)) => {
-                    let png = Bytes::from(png);
-                    if let Ok(mut c) = st.0.og_cache.lock() {
-                        c.insert(key, png.clone());
+            // De una en una: si llegan muchas a la vez sin caché, la primera
+            // dibuja y las demás la recogen hecha (antes la dibujaban todas a
+            // la vez y la CPU se iba al 200 %, prueba de carga con k6).
+            let _turno = st.0.og_render.lock().await;
+            let cached = st.0.og_cache.lock().ok().and_then(|c| c.get(&key).cloned());
+            match cached {
+                Some(png) => png,
+                None => {
+                    let st2 = st.clone();
+                    // Dibujar cuesta unos milisegundos de CPU: fuera del bucle de tokio.
+                    match tokio::task::spawn_blocking(move || st2.0.og.png(&card)).await {
+                        Ok(Ok(png)) => {
+                            let png = Bytes::from(png);
+                            if let Ok(mut c) = st.0.og_cache.lock() {
+                                c.insert(key, png.clone());
+                            }
+                            png
+                        }
+                        other => {
+                            tracing::error!(?other, "imagen para compartir");
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        }
                     }
-                    png
-                }
-                other => {
-                    tracing::error!(?other, "imagen para compartir");
-                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
             }
         }
@@ -933,9 +1021,15 @@ async fn submit(
         }
     }
     let ip_hash = security::ip_hash(&cfg.ip_hash_salt, ip);
+    if st.0.contact_blocked.known(&ip_hash) {
+        return Outcome::RateLimited;
+    }
     match contact::check_limits(&st.0.db, &ip_hash).await {
         Ok(Limit::Ok) => {}
-        Ok(Limit::Exceeded) => return Outcome::RateLimited,
+        Ok(limit) => {
+            st.0.contact_blocked.remember(&ip_hash, &limit);
+            return Outcome::RateLimited;
+        }
         Err(e) => {
             tracing::error!(error = %e, "no se pudieron comprobar los límites");
             return Outcome::Error;

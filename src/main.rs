@@ -1,5 +1,9 @@
 //! Servidor de titopinardogutierrez.com.
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod aitrap;
 mod app;
 #[cfg(test)]
@@ -201,6 +205,14 @@ async fn main() -> anyhow::Result<()> {
     let bind = cfg.bind;
     let state = app::AppState::new(cfg, db.clone(), http, live, wake)?;
     let visits = state.visits();
+    {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || {
+            let t = std::time::Instant::now();
+            state.warm();
+            tracing::info!(ms = t.elapsed().as_millis() as u64, "páginas comprimidas");
+        });
+    }
     {
         let (visits, db) = (visits.clone(), db.clone());
         tokio::spawn(async move { visits.run(db).await });

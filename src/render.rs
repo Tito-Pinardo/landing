@@ -4,6 +4,7 @@
 //! renderiza una vez y se sirve desde memoria con su ETag.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use askama::Template;
 use bytes::Bytes;
@@ -17,24 +18,123 @@ use crate::unit::{MAP_H, MAP_W, Unit, UnitText};
 pub struct Page {
     pub body: Bytes,
     pub etag: String,
+    /// La misma página comprimida (brotli y gzip, a máxima calidad), una sola
+    /// vez: la primera petición que la pide o el precalentado del arranque
+    /// (`AppState::warm`), lo que llegue antes. Vacío si no ahorra nada.
+    br: OnceLock<Bytes>,
+    gz: OnceLock<Bytes>,
+}
+
+/// Codificación de una respuesta, según lo que acepte el cliente.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Encoding {
+    Br,
+    Gzip,
+    Identity,
+}
+
+impl Encoding {
+    /// La mejor que acepte `Accept-Encoding` (brotli antes que gzip; `q=0`
+    /// es «no»).
+    pub fn pick(accept: Option<&str>) -> Encoding {
+        let (mut br, mut gz) = (false, false);
+        for part in accept.unwrap_or("").split(',') {
+            let mut it = part.split(';');
+            let name = it.next().unwrap_or("").trim();
+            let q = it
+                .find_map(|p| p.trim().strip_prefix("q="))
+                .and_then(|q| q.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            if q <= 0.0 {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("br") {
+                br = true;
+            } else if name.eq_ignore_ascii_case("gzip") || name == "*" {
+                gz = true;
+            }
+        }
+        if br {
+            Encoding::Br
+        } else if gz {
+            Encoding::Gzip
+        } else {
+            Encoding::Identity
+        }
+    }
 }
 
 impl Page {
     pub fn from_bytes(body: Bytes) -> Page {
         let etag = format!("\"{}\"", &hex::encode(Sha256::digest(&body))[..16]);
-        Page { body, etag }
+        Page {
+            body,
+            etag,
+            br: OnceLock::new(),
+            gz: OnceLock::new(),
+        }
+    }
+
+    fn worth(&self, c: Vec<u8>) -> Bytes {
+        if c.len() < self.body.len() {
+            Bytes::from(c)
+        } else {
+            Bytes::new()
+        }
+    }
+
+    fn br(&self) -> &Bytes {
+        self.br.get_or_init(|| self.worth(compress_br(&self.body)))
+    }
+
+    fn gz(&self) -> &Bytes {
+        self.gz.get_or_init(|| self.worth(compress_gz(&self.body)))
+    }
+
+    /// Comprime ya las dos variantes (al arrancar, fuera de las peticiones).
+    pub fn warm(&self) {
+        self.br();
+        self.gz();
     }
 
     pub fn new(html: String) -> Page {
-        let etag = format!(
-            "\"{}\"",
-            &hex::encode(Sha256::digest(html.as_bytes()))[..16]
-        );
-        Page {
-            body: Bytes::from(html),
-            etag,
+        Page::from_bytes(Bytes::from(html))
+    }
+
+    /// Cuerpo, `Content-Encoding` y ETag de la variante que toca. Cada
+    /// variante lleva su ETag (no son los mismos bytes).
+    pub fn variant(&self, enc: Encoding) -> (Bytes, Option<&'static str>, String) {
+        let tagged = |suffix: &str| format!("{}-{suffix}\"", self.etag.trim_end_matches('"'));
+        match enc {
+            Encoding::Br if !self.br().is_empty() => (self.br().clone(), Some("br"), tagged("br")),
+            Encoding::Br | Encoding::Gzip if !self.gz().is_empty() => {
+                (self.gz().clone(), Some("gzip"), tagged("gz"))
+            }
+            _ => (self.body.clone(), None, self.etag.clone()),
         }
     }
+}
+
+fn compress_br(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() / 3);
+    let params = brotli::enc::BrotliEncoderParams {
+        quality: 11,
+        lgwin: 22,
+        ..Default::default()
+    };
+    // Escribir en un Vec no falla.
+    let _ = brotli::BrotliCompress(&mut &data[..], &mut out, &params);
+    out
+}
+
+fn compress_gz(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(
+        Vec::with_capacity(data.len() / 3),
+        flate2::Compression::best(),
+    );
+    let _ = e.write_all(data);
+    e.finish().unwrap_or_default()
 }
 
 /// Lo que comparten todas las plantillas.

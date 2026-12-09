@@ -861,3 +861,85 @@ async fn repos_page_with_and_without_activity(db: PgPool) {
     let (_, _, body) = send(&app, get("/sitemap.xml")).await;
     assert!(body.contains("<loc>https://example.org/es/repos/</loc>"));
 }
+
+/// Cuerpo de una respuesta en bruto (sin pasarlo a texto: puede ir comprimido).
+async fn send_raw(
+    app: &Router,
+    req: Request<Body>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, headers, body)
+}
+
+fn get_enc(uri: &str, accept: &str) -> Request<Body> {
+    Request::get(uri)
+        .header(header::ACCEPT_ENCODING, accept)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn pages_and_assets_are_served_precompressed(db: PgPool) {
+    use std::io::Read;
+    let (app, _) = router(db, config(false));
+    let (_, plain_h, plain) = send_raw(&app, get("/es/")).await;
+    assert!(plain_h.get(header::CONTENT_ENCODING).is_none());
+
+    for uri in ["/es/", "/static/app.css", "/static/rack3d.min.js"] {
+        let (_, _, plain) = send_raw(&app, get(uri)).await;
+
+        let (status, h, br) = send_raw(&app, get_enc(uri, "gzip, deflate, br, zstd")).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(
+            h[header::CONTENT_ENCODING],
+            "br",
+            "{uri}: el navegador pide br"
+        );
+        assert_eq!(h[header::VARY], "accept-encoding");
+        let mut out = Vec::new();
+        brotli::Decompressor::new(&br[..], 4096)
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, plain, "{uri}: br, una sola vez y sin cambiar nada");
+        assert!(br.len() < plain.len());
+
+        let (_, h, gz) = send_raw(&app, get_enc(uri, "gzip;q=1.0, br;q=0")).await;
+        assert_eq!(h[header::CONTENT_ENCODING], "gzip", "{uri}: br;q=0 es «no»");
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, plain, "{uri}: gzip");
+
+        // Cada variante, su ETag y su 304.
+        let etag = h[header::ETAG].clone();
+        assert_ne!(Some(&etag), plain_h.get(header::ETAG));
+        let req = Request::get(uri)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::IF_NONE_MATCH, etag)
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = send_raw(&app, req).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{uri}");
+        assert!(body.is_empty());
+    }
+    assert!(!plain.is_empty());
+}
+
+#[test]
+fn accept_encoding_picks_the_best() {
+    use crate::render::Encoding;
+    assert_eq!(Encoding::pick(None), Encoding::Identity);
+    assert_eq!(Encoding::pick(Some("gzip, deflate")), Encoding::Gzip);
+    assert_eq!(
+        Encoding::pick(Some("gzip, deflate, br, zstd")),
+        Encoding::Br
+    );
+    assert_eq!(Encoding::pick(Some("br;q=0, gzip;q=0.5")), Encoding::Gzip);
+    assert_eq!(Encoding::pick(Some("identity")), Encoding::Identity);
+    assert_eq!(Encoding::pick(Some("*")), Encoding::Gzip);
+    assert_eq!(Encoding::pick(Some("gzip;q=0")), Encoding::Identity);
+}

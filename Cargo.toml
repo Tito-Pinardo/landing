@@ -3,7 +3,14 @@ name = "landing"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Asignador de memoria mimalloc en vez del de glibc (prueba de carga).
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
+brotli = "9.0.0"
+mimalloc = { version = "0.1.52", default-features = false, optional = true }
+flate2 = "1.1.10"
 anyhow = "1.0.104"
 askama = "0.16.1"
 axum = "0.8.9"
@@ -34,3 +41,18 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# La compresión de las páginas (brotli 11 al arrancar) sin optimizar hace que
+# cada prueba tarde segundos: optimizada también en debug y en las pruebas.
+[profile.dev.package.brotli]
+opt-level = 3
+[profile.dev.package.brotli-decompressor]
+opt-level = 3
+[profile.dev.package.alloc-no-stdlib]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
