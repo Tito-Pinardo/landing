@@ -45,6 +45,9 @@ export function cabeceras(extra) {
   const h = Object.assign({
     'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_2) k6-pruebas-de-casa',
     'Accept-Language': 'es-ES,es;q=0.9',
+    // Lo que pide un navegador de hoy (k6 descomprime br y gzip solo). Sin
+    // esto la web manda todo sin comprimir y el cuello es la red, no el CT.
+    'Accept-Encoding': 'gzip, deflate, br, zstd',
   }, extra || {});
   if (__ENV.IPS === '1') h['CF-Connecting-IP'] = ipFalsa();
   return h;
