@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-# Asignador de memoria mimalloc en vez del de glibc (prueba de carga).
+# Asignador mimalloc en vez del de glibc: en la prueba de carga (09-12) el
+# ataque de formularios pasó de ~3600-4300 a ~4900-5100 pet/s con menos
+# memoria. `--no-default-features` vuelve al de glibc.
+default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
