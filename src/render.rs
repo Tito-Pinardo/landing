@@ -115,11 +115,21 @@ impl Page {
     }
 }
 
+/// Una compresión a la vez en todo el proceso: brotli 11 reserva bastante
+/// memoria y varias a la vez (peticiones y precalentado) pasaban del tope de
+/// 256 MB del servicio (OOM en la prueba de carga).
+static COMPRESSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn compress_br(data: &[u8]) -> Vec<u8> {
+    let _turn = COMPRESSING.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::with_capacity(data.len() / 3);
+    // Ventana justa para el tamaño (las páginas pesan decenas de KB): la
+    // misma compresión con mucha menos memoria que la de 4 MB.
+    let lgwin = (usize::BITS - data.len().max(1).leading_zeros()).clamp(16, 22) as i32;
     let params = brotli::enc::BrotliEncoderParams {
         quality: 11,
-        lgwin: 22,
+        lgwin,
+        size_hint: data.len(),
         ..Default::default()
     };
     // Escribir en un Vec no falla.
@@ -129,6 +139,7 @@ fn compress_br(data: &[u8]) -> Vec<u8> {
 
 fn compress_gz(data: &[u8]) -> Vec<u8> {
     use std::io::Write;
+    let _turn = COMPRESSING.lock().unwrap_or_else(|e| e.into_inner());
     let mut e = flate2::write::GzEncoder::new(
         Vec::with_capacity(data.len() / 3),
         flate2::Compression::best(),
