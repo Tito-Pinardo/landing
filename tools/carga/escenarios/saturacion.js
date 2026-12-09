@@ -14,7 +14,7 @@ export const options = Object.assign(opcionesBase(), {
       timeUnit: '1s',
       duration: __ENV.DURACION || '60s',
       preAllocatedVUs: Math.min(Math.max(50, ritmo), 2000),
-      maxVUs: Math.min(Math.max(200, ritmo * 4), 4000),
+      maxVUs: Math.min(Math.max(200, ritmo * 4), Number(__ENV.MAXVUS || 4000)),
     },
   },
   thresholds: { http_req_failed: ['rate<0.01'], http_req_duration: ['p(95)<1000'],

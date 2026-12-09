@@ -9,6 +9,7 @@ mod app;
 #[cfg(test)]
 mod app_tests;
 mod article;
+mod conexiones;
 mod config;
 mod contact;
 mod content;
@@ -218,8 +219,20 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move { visits.run(db).await });
     }
     let router = app::router(state);
-    let listener = listen(bind).with_context(|| format!("escuchando en {bind}"))?;
-    tracing::info!(%bind, "listo");
+    let max_conexiones = std::env::var("LANDING_MAX_CONEXIONES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(conexiones::POR_DEFECTO);
+    // tap_io: además de quitar Nagle, hace que axum sepa sacar la IP del
+    // cliente (ConnectInfo) de una escucha que no es un TcpListener a secas.
+    let listener = axum::serve::ListenerExt::tap_io(
+        conexiones::Limitado::new(
+            listen(bind).with_context(|| format!("escuchando en {bind}"))?,
+            max_conexiones,
+        ),
+        |c: &mut conexiones::Conexion| c.sin_nagle(),
+    );
+    tracing::info!(%bind, max_conexiones, "listo");
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),

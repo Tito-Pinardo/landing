@@ -26,7 +26,7 @@ export const options = Object.assign(opcionesBase(), {
       timeUnit: '1s',
       duration: __ENV.DURACION || '60s',
       preAllocatedVUs: Math.min(Math.max(50, ritmo), 2000),
-      maxVUs: Math.min(Math.max(200, ritmo * 4), 4000),
+      maxVUs: Math.min(Math.max(200, ritmo * 4), Number(__ENV.MAXVUS || 4000)),
     },
   },
 });

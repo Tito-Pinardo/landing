@@ -70,11 +70,12 @@ for NIVEL in "${NIVELES[@]}"; do
   muestras > "$DIR/$NOMBRE.metricas.csv" &
   PM=$!
   # Variables del escenario con -e y el panel como salida: igual en macOS y
-  # en Windows. Sin comillas simples (cmd.exe no las entiende).
+  # en Windows y Linux (el propio host, sin cable de por medio). Sin comillas simples (cmd.exe no las entiende).
   K6ARGS="run --quiet --no-color \
     -e BASE=$BASE -e HOST_IP=$HOST_IP -e ESCRIBE=$ESCRIBE -e IPS=$IPS -e NIVEL=$NIVEL \
     -e DURACION=$DURACION -e ESCENARIO=$ESCENARIO -e ATAQUE=$ATAQUE -e DESTINO=$DESTINO \
-    -e INICIO=$INICIO -e ETIQUETA=$ETIQUETA -e SALIDA=resultados/$NOMBRE.json"
+    -e INICIO=$INICIO -e ETIQUETA=$ETIQUETA -e MAXVUS=${MAXVUS:-4000} \
+    -e SALIDA=resultados/$NOMBRE.json"
   PANEL="web-dashboard=port=${PANEL_PUERTO:-5665}&period=2s&export=resultados/$NOMBRE.html"
   if [ "${GEN_SO:-mac}" = windows ]; then
     # cmd.exe: comillas dobles para el panel (lleva &).
@@ -83,7 +84,7 @@ for NIVEL in "${NIVELES[@]}"; do
       tr -d '\r' | grep -vE '^\s*$|level=warning.*thresholds' || true
   else
     # shellcheck disable=SC2029
-    ssh -o BatchMode=yes "$GEN" "cd ~/k6-pruebas && { ulimit -n 20000 2>/dev/null || ulimit -n 10240; } && mkdir -p resultados &&
+    ssh -o BatchMode=yes "$GEN" "cd ~/k6-pruebas && { ulimit -n 65536 2>/dev/null || ulimit -n 20000 2>/dev/null || ulimit -n 10240; } && mkdir -p resultados &&
       K6_NO_USAGE_REPORT=true bin/k6 $K6ARGS --out '$PANEL' escenarios/$ESCENARIO.js" 2>&1 | grep -vE '^\s*$|level=warning.*thresholds' || true
   fi
   kill $PM 2>/dev/null; wait $PM 2>/dev/null || true
