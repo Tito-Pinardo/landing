@@ -1,0 +1,72 @@
+# Pruebas de carga (k6)
+
+Pruebas de rendimiento, saturación y abuso de la landing **desde dentro de
+casa**: k6 corre en un portátil de la red local y ataca la landing directa,
+una copia de pruebas o el proxy inverso interno. Nada sale a internet ni pasa
+por Cloudflare.
+
+| Fichero | Qué hace |
+|---|---|
+| `escenarios/navegacion.js` | Usuarios reales: portada con sus CSS/JS, leen unos segundos, abren unidades, blog o artículos. Nivel = usuarios a la vez. |
+| `escenarios/formularios.js` | Usuarios que entran, escriben y mandan el formulario de contacto. Solo contra la copia. |
+| `escenarios/saturacion.js` | Peticiones por segundo fijas y sin pausas (mezcla de páginas y estáticos), para encontrar el codo. |
+| `escenarios/abuso.js` | Pruebas malintencionadas (`-a`): `visitas`, `form_una_ip`, `form_muchas_ip`, `cuerpo_grande`, `json_roto`, `paginas_404`, `og`, `flags`. Solo contra la copia. |
+| `lanzar.sh` | Lanza un escenario en el portátil por escalones y mientras toma muestras de CPU/RAM de los servidores y del router. |
+| `informe.py` | Junta todos los escalones en un HTML con gráficas para comparar según sube la carga y según el tipo de carga. |
+| `muestra_router.py` | Una muestra de CPU del router (la usa `lanzar.sh`). |
+
+## Uso
+
+```sh
+# usuarios a la vez: 10, 50, 100, 250, 500 y 1000
+tools/carga/lanzar.sh navegacion real 10 50 100 250 500 1000
+tools/carga/lanzar.sh formularios copia 10 50 100 250
+# peticiones por segundo
+tools/carga/lanzar.sh saturacion copia 50 100 250 500 1000 2000
+tools/carga/lanzar.sh abuso copia 100 500 1000 -a visitas
+# informe de todo lo del dia
+python3 tools/carga/informe.py ~/carga-resultados/AAAAMMDD
+```
+
+Opciones: `-d 60s` duración de cada escalón, `-e texto` etiqueta (p. ej.
+«antes» / «después» de una optimización), `PAUSA=20` segundos entre escalones.
+Si un escalón pasa del 50 % de fallos, no sube más.
+
+Cada escalón deja en `~/carga-resultados/AAAAMMDD/`:
+
+- `<serie>-<nivel>.json`: el resumen de k6 (latencias, peticiones, fallos, por tipo).
+- `<serie>-<nivel>.html`: el panel web de k6 con la evolución segundo a segundo.
+- `<serie>-<nivel>.metricas.csv`: CPU y RAM de la landing y del proxy, y CPU del router.
+
+## Destinos
+
+- `real`: la landing de verdad, directa. **Solo lecturas**: los escenarios que
+  escriben se niegan.
+- `copia`: una segunda instancia en la misma máquina, otro puerto y su propia
+  base de datos, sin avisos de mensajes. Cada escalón empieza con sus tablas
+  vacías.
+- `traefik`: la landing de verdad a través del proxy, con su nombre público
+  resuelto a la IP interna (mide los límites de peticiones del proxy).
+
+Cada usuario virtual se presenta con una IP pública inventada
+(`CF-Connecting-IP`, rango 100.64.0.0/10) para que los límites por IP se
+comporten como con visitas distintas.
+
+## Configuración
+
+`~/.config/carga.env` (fuera del repo, con las direcciones de casa):
+
+```sh
+MAC=usuario@portatil            # donde corre k6 (~/k6-pruebas/bin/k6)
+DIRECTO_REAL=http://<landing>:8080
+DIRECTO_COPIA=http://<landing>:8081
+TRAEFIK_URL=https://titopinardogutierrez.com
+TRAEFIK_IP=<proxy interno>
+PVE=root@<host>                 # para las muestras (pvesh)
+CT_LANDING=<id>  CT_TRAEFIK=<id>
+ROUTER_IP=<router>  ROUTER_HUELLA=<sha256 del certificado>
+LANDING_SSH=root@<landing>  COPIA_DB=landing_pruebas
+```
+
+k6 en el portátil: el binario oficial de la release (comprobar la suma con
+`k6-vX.Y.Z-checksums.txt`) en `~/k6-pruebas/bin/k6`.
