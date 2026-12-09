@@ -884,7 +884,32 @@ fn get_enc(uri: &str, accept: &str) -> Request<Body> {
 #[sqlx::test]
 async fn pages_and_assets_are_served_precompressed(db: PgPool) {
     use std::io::Read;
-    let (app, _) = router(db, config(false));
+    let state = AppState::new(
+        config(false),
+        db,
+        reqwest::Client::new(),
+        Live::default(),
+        Arc::new(Notify::new()),
+    )
+    .unwrap();
+    // Sin precalentar, una petición no espera a brotli 11: se lleva la
+    // página tal cual (y la capa de compresión la comprime al vuelo, como
+    // antes).
+    let cold = app::router(state.clone())
+        .layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 1], 1234))));
+    let req = Request::get("/static/app.css")
+        .header(header::ACCEPT_ENCODING, "br")
+        .body(Body::empty())
+        .unwrap();
+    let (status, h, _) = send_raw(&cold, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !h[header::ETAG].to_str().unwrap().ends_with("-br\""),
+        "sin precalentar no hay variante brotli 11"
+    );
+    state.warm_pages();
+    let app =
+        app::router(state).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 1], 1234))));
     let (_, plain_h, plain) = send_raw(&app, get("/es/")).await;
     assert!(plain_h.get(header::CONTENT_ENCODING).is_none());
 

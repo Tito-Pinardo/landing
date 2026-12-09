@@ -240,22 +240,42 @@ impl AppState {
         })))
     }
 
-    /// Comprime todas las páginas y recursos fijos de una vez (al arrancar,
-    /// en un hilo aparte): así ninguna visita espera a que se compriman.
+    /// Comprime todas las páginas y recursos fijos (al arrancar, en un hilo
+    /// aparte; ninguna petición espera por ello). Primero gzip de todo (un
+    /// par de segundos), luego las imágenes og y al final brotli 11 (medio
+    /// minuto con 2 núcleos): mientras, se sirve lo que ya esté.
     pub fn warm(&self) {
+        for page in self.fixed_pages() {
+            page.warm_gz();
+        }
+        self.warm_og();
+        for page in self.fixed_pages() {
+            page.warm_br();
+        }
+    }
+
+    /// Solo las páginas y recursos fijos, sin imágenes og (pruebas).
+    #[cfg(test)]
+    pub fn warm_pages(&self) {
+        for page in self.fixed_pages() {
+            page.warm();
+        }
+    }
+
+    fn fixed_pages(&self) -> impl Iterator<Item = &Page> {
         let i = &self.0;
-        let pages = i
-            .pages
+        i.pages
             .iter()
             .chain(i.units.iter().flat_map(|(_, p)| p.iter()))
             .chain(i.blog.iter())
             .chain(i.blog_index.iter())
             .chain(i.articles.iter().flat_map(|(_, _, p)| p.iter()))
             .chain(i.not_found.iter())
-            .chain(i.min_assets.values());
-        for page in pages {
-            page.warm();
-        }
+            .chain(i.min_assets.values())
+    }
+
+    fn warm_og(&self) {
+        let i = &self.0;
         // Y las imágenes para compartir de cada unidad y artículo.
         let c = &i.content;
         let ids = c
@@ -560,6 +580,7 @@ async fn repos_page(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    page.warm_gz();
     let res = serve_page(&page, &headers, "public, max-age=120, s-maxage=300");
     st.0.repos.write().expect("lock")[l as usize] = Some((stamp, page));
     res

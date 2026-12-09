@@ -19,8 +19,9 @@ pub struct Page {
     pub body: Bytes,
     pub etag: String,
     /// La misma página comprimida (brotli y gzip, a máxima calidad), una sola
-    /// vez: la primera petición que la pide o el precalentado del arranque
-    /// (`AppState::warm`), lo que llegue antes. Vacío si no ahorra nada.
+    /// vez, fuera de las peticiones (`warm_*`, al arrancar): una petición no
+    /// espera nunca a una compresión, se lleva lo que ya esté hecho. Vacío
+    /// si no ahorra nada.
     br: OnceLock<Bytes>,
     gz: OnceLock<Bytes>,
 }
@@ -83,18 +84,25 @@ impl Page {
         }
     }
 
-    fn br(&self) -> &Bytes {
-        self.br.get_or_init(|| self.worth(compress_br(&self.body)))
+    /// Comprime la variante gzip (rápida) si aún no está.
+    pub fn warm_gz(&self) {
+        self.gz.get_or_init(|| self.worth(compress_gz(&self.body)));
     }
 
-    fn gz(&self) -> &Bytes {
-        self.gz.get_or_init(|| self.worth(compress_gz(&self.body)))
+    /// Comprime la variante brotli (lenta, a calidad 11) si aún no está.
+    pub fn warm_br(&self) {
+        self.br.get_or_init(|| self.worth(compress_br(&self.body)));
     }
 
-    /// Comprime ya las dos variantes (al arrancar, fuera de las peticiones).
+    /// Las dos.
+    #[cfg(test)]
     pub fn warm(&self) {
-        self.br();
-        self.gz();
+        self.warm_gz();
+        self.warm_br();
+    }
+
+    fn ready(cell: &OnceLock<Bytes>) -> Option<&Bytes> {
+        cell.get().filter(|b| !b.is_empty())
     }
 
     pub fn new(html: String) -> Page {
@@ -105,13 +113,17 @@ impl Page {
     /// variante lleva su ETag (no son los mismos bytes).
     pub fn variant(&self, enc: Encoding) -> (Bytes, Option<&'static str>, String) {
         let tagged = |suffix: &str| format!("{}-{suffix}\"", self.etag.trim_end_matches('"'));
-        match enc {
-            Encoding::Br if !self.br().is_empty() => (self.br().clone(), Some("br"), tagged("br")),
-            Encoding::Br | Encoding::Gzip if !self.gz().is_empty() => {
-                (self.gz().clone(), Some("gzip"), tagged("gz"))
-            }
-            _ => (self.body.clone(), None, self.etag.clone()),
+        if enc == Encoding::Br
+            && let Some(b) = Self::ready(&self.br)
+        {
+            return (b.clone(), Some("br"), tagged("br"));
         }
+        if matches!(enc, Encoding::Br | Encoding::Gzip)
+            && let Some(g) = Self::ready(&self.gz)
+        {
+            return (g.clone(), Some("gzip"), tagged("gz"));
+        }
+        (self.body.clone(), None, self.etag.clone())
     }
 }
 
