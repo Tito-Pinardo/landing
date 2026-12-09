@@ -42,8 +42,13 @@ fi
 SERIE="$ESCENARIO${ATAQUE:+-$ATAQUE}-$DESTINO"
 DIR="${CARGA_RESULTADOS:-$HOME/carga-resultados}/$(date +%Y%m%d)"
 mkdir -p "$DIR"
-ssh -o BatchMode=yes "$MAC" "rm -rf k6-pruebas/escenarios && mkdir -p k6-pruebas/escenarios"
-scp -q -o BatchMode=yes escenarios/*.js "$MAC:k6-pruebas/escenarios/"
+GEN=${GEN:-$MAC}
+if [ "${GEN_SO:-mac}" = windows ]; then
+  ssh -o BatchMode=yes "$GEN" "if exist k6-pruebas\\escenarios rmdir /s /q k6-pruebas\\escenarios & mkdir k6-pruebas\\escenarios & mkdir k6-pruebas\\resultados" >/dev/null 2>&1 || true
+else
+  ssh -o BatchMode=yes "$GEN" "rm -rf k6-pruebas/escenarios && mkdir -p k6-pruebas/escenarios"
+fi
+scp -q -o BatchMode=yes escenarios/*.js "$GEN:k6-pruebas/escenarios/"
 
 muestras() {  # ts,ct|router,cpu_%,mem_MB  cada segundo hasta que lo maten (muestras.py)
   # shellcheck disable=SC2029
@@ -61,21 +66,30 @@ for NIVEL in "${NIVELES[@]}"; do
     ssh -o BatchMode=yes "$LANDING_SSH" "runuser -u postgres -- psql -qd $COPIA_DB -c 'TRUNCATE contact_messages, flag_solves, visit_steps'" 2>/dev/null
   fi
   INICIO=$(date +%s)
-  echo "== $NOMBRE ($(date +%H:%M:%S))  en vivo: http://localhost:${PANEL_PUERTO:-5665} en el portatil"
+  echo "== $NOMBRE ($(date +%H:%M:%S))  en vivo: http://localhost:${PANEL_PUERTO:-5665} en el generador"
   muestras > "$DIR/$NOMBRE.metricas.csv" &
   PM=$!
-  # shellcheck disable=SC2029
-  ssh -o BatchMode=yes "$MAC" "cd ~/k6-pruebas && ulimit -n 20000 2>/dev/null || ulimit -n 10240; mkdir -p resultados &&
-    K6_WEB_DASHBOARD=true K6_WEB_DASHBOARD_PORT=${PANEL_PUERTO:-5665} K6_WEB_DASHBOARD_PERIOD=2s K6_WEB_DASHBOARD_EXPORT=resultados/$NOMBRE.html \
-    K6_NO_USAGE_REPORT=true \
-    BASE='$BASE' HOST_IP='$HOST_IP' ESCRIBE=$ESCRIBE IPS=$IPS NIVEL=$NIVEL DURACION=$DURACION \
-    ESCENARIO=$ESCENARIO ATAQUE='$ATAQUE' DESTINO=$DESTINO INICIO=$INICIO ETIQUETA='$ETIQUETA' \
-    SALIDA=resultados/$NOMBRE.json \
-    bin/k6 run --quiet --no-color escenarios/$ESCENARIO.js 2>&1 | grep -vE '^\s*$|level=warning.*thresholds'" || true
+  # Variables del escenario con -e y el panel como salida: igual en macOS y
+  # en Windows. Sin comillas simples (cmd.exe no las entiende).
+  K6ARGS="run --quiet --no-color \
+    -e BASE=$BASE -e HOST_IP=$HOST_IP -e ESCRIBE=$ESCRIBE -e IPS=$IPS -e NIVEL=$NIVEL \
+    -e DURACION=$DURACION -e ESCENARIO=$ESCENARIO -e ATAQUE=$ATAQUE -e DESTINO=$DESTINO \
+    -e INICIO=$INICIO -e ETIQUETA=$ETIQUETA -e SALIDA=resultados/$NOMBRE.json"
+  PANEL="web-dashboard=port=${PANEL_PUERTO:-5665}&period=2s&export=resultados/$NOMBRE.html"
+  if [ "${GEN_SO:-mac}" = windows ]; then
+    # cmd.exe: comillas dobles para el panel (lleva &).
+    # shellcheck disable=SC2029
+    ssh -o BatchMode=yes "$GEN" "cd k6-pruebas && set K6_NO_USAGE_REPORT=true&& bin\\k6.exe $K6ARGS --out \"$PANEL\" escenarios/$ESCENARIO.js" 2>&1 |
+      tr -d '\r' | grep -vE '^\s*$|level=warning.*thresholds' || true
+  else
+    # shellcheck disable=SC2029
+    ssh -o BatchMode=yes "$GEN" "cd ~/k6-pruebas && { ulimit -n 20000 2>/dev/null || ulimit -n 10240; } && mkdir -p resultados &&
+      K6_NO_USAGE_REPORT=true bin/k6 $K6ARGS --out '$PANEL' escenarios/$ESCENARIO.js" 2>&1 | grep -vE '^\s*$|level=warning.*thresholds' || true
+  fi
   kill $PM 2>/dev/null; wait $PM 2>/dev/null || true
   # shellcheck disable=SC2029
   ssh -o BatchMode=yes "$PVE" "pkill -f '[c]arga-muestras.py'" 2>/dev/null || true
-  scp -q -o BatchMode=yes "$MAC:k6-pruebas/resultados/$NOMBRE.json" "$MAC:k6-pruebas/resultados/$NOMBRE.html" "$DIR/" 2>/dev/null || true
+  scp -q -o BatchMode=yes "$GEN:k6-pruebas/resultados/$NOMBRE.json" "$GEN:k6-pruebas/resultados/$NOMBRE.html" "$DIR/" 2>/dev/null || true
   # Si ya falla mas de la mitad, subir mas no ensena nada nuevo.
   FALLOS=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(round(100*d['metrics']['http_req_failed']['values']['rate']))" "$DIR/$NOMBRE.json" 2>/dev/null || echo 100)
   if [ "$FALLOS" -gt 50 ]; then echo "   $FALLOS % de fallos: paro aqui"; break; fi
