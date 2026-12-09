@@ -16,6 +16,7 @@ mod og;
 mod render;
 mod security;
 mod unit;
+mod visits;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -198,11 +199,14 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let bind = cfg.bind;
-    let state = app::AppState::new(cfg, db, http, live, wake)?;
+    let state = app::AppState::new(cfg, db.clone(), http, live, wake)?;
+    let visits = state.visits();
+    {
+        let (visits, db) = (visits.clone(), db.clone());
+        tokio::spawn(async move { visits.run(db).await });
+    }
     let router = app::router(state);
-    let listener = tokio::net::TcpListener::bind(bind)
-        .await
-        .with_context(|| format!("escuchando en {bind}"))?;
+    let listener = listen(bind).with_context(|| format!("escuchando en {bind}"))?;
     tracing::info!(%bind, "listo");
     axum::serve(
         listener,
@@ -210,8 +214,25 @@ async fn main() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown())
     .await?;
+    if let Err(e) = visits.flush(&db).await {
+        tracing::error!(error = %e, "no se pudieron guardar las últimas visitas");
+    }
     tracing::info!("parado");
     Ok(())
+}
+
+/// Escucha con una cola de 4096 conexiones por aceptar. `TcpListener::bind`
+/// deja 128 y en una ráfaga el kernel tira las que no caben (el cliente
+/// reintenta al segundo): se vio en la prueba de carga con k6.
+fn listen(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(4096)
 }
 
 async fn shutdown() {

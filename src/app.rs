@@ -107,6 +107,8 @@ struct Inner {
     http: reqwest::Client,
     live: Live,
     wake_notifier: Arc<Notify>,
+    /// Visitas contadas en memoria, pendientes de volcar a la base.
+    visits: Arc<crate::visits::Visits>,
     /// Imágenes para compartir: se dibujan al pedirlas y se quedan aquí.
     og: crate::og::Og,
     og_cache: crate::og::Cache,
@@ -208,9 +210,15 @@ impl AppState {
             http,
             live,
             wake_notifier,
+            visits: Default::default(),
             og: crate::og::Og::new(),
             og_cache: Default::default(),
         })))
+    }
+
+    /// El contador de visitas, para volcarlo a la base (`main`).
+    pub fn visits(&self) -> Arc<crate::visits::Visits> {
+        self.0.visits.clone()
     }
 
     fn page(&self, lang: Lang) -> &Page {
@@ -752,28 +760,17 @@ async fn visit_step(State(st): State<AppState>, Json(body): Json<VisitStep>) -> 
     if !VISIT_STEPS.contains(&body.step.as_str()) || !VISIT_MODES.contains(&body.mode.as_str()) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    // Tope diario por fila: si alguien se pone a inflar la cuenta, no crece
-    // sin fin (y se nota en el salto).
-    let res = sqlx::query(
-        "INSERT INTO visit_steps (step, mode, n) VALUES ($1, $2, 1) \
-         ON CONFLICT (day, step, mode) DO UPDATE SET n = visit_steps.n + 1 \
-         WHERE visit_steps.n < 100000",
-    )
-    .bind(&body.step)
-    .bind(&body.mode)
-    .execute(&st.0.db)
-    .await;
-    match res {
-        Ok(_) => (
-            [(header::CACHE_CONTROL, "no-store")],
-            StatusCode::NO_CONTENT,
-        )
-            .into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "no se pudo contar la visita");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
+    // Solo suma en memoria: la base la ve cada pocos segundos (`visits`).
+    let step = VISIT_STEPS.iter().find(|s| **s == body.step);
+    let mode = VISIT_MODES.iter().find(|m| **m == body.mode);
+    if let (Some(step), Some(mode)) = (step, mode) {
+        st.0.visits.add(step, mode);
     }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        StatusCode::NO_CONTENT,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

@@ -707,7 +707,17 @@ fn visit_req(step: &str, mode: &str) -> Request<Body> {
 
 #[sqlx::test]
 async fn visits_are_anonymous_counters(db: PgPool) {
-    let (app, _) = router(db.clone(), config(true));
+    let state = AppState::new(
+        config(true),
+        db.clone(),
+        reqwest::Client::new(),
+        Live::default(),
+        Arc::new(Notify::new()),
+    )
+    .unwrap();
+    let visits = state.visits();
+    let app =
+        app::router(state).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 1], 1234))));
     for _ in 0..3 {
         let (status, _, _) = send(&app, visit_req("entrada", "sala")).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
@@ -718,6 +728,10 @@ async fn visits_are_anonymous_counters(db: PgPool) {
         let (status, _, _) = send(&app, visit_req(step, mode)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{step}/{mode}");
     }
+    // Se cuentan en memoria y se vuelcan juntas.
+    visits.flush(&db).await.unwrap();
+    visits.add("entrada", "sala");
+    visits.flush(&db).await.unwrap();
     let rows: Vec<(String, String, i32)> =
         sqlx::query_as("SELECT step, mode, n FROM visit_steps ORDER BY step")
             .fetch_all(&db)
@@ -727,7 +741,7 @@ async fn visits_are_anonymous_counters(db: PgPool) {
         rows,
         vec![
             ("cv".into(), "movil".into(), 1),
-            ("entrada".into(), "sala".into(), 3)
+            ("entrada".into(), "sala".into(), 4)
         ],
         "una fila por día, paso y modo: nada por visitante"
     );

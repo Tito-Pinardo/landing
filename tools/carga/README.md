@@ -13,7 +13,7 @@ por Cloudflare.
 | `escenarios/abuso.js` | Pruebas malintencionadas (`-a`): `visitas`, `form_una_ip`, `form_muchas_ip`, `cuerpo_grande`, `json_roto`, `paginas_404`, `og`, `flags`. Solo contra la copia. |
 | `lanzar.sh` | Lanza un escenario en el portátil por escalones y mientras toma muestras de CPU/RAM de los servidores y del router. |
 | `informe.py` | Junta todos los escalones en un HTML con gráficas para comparar según sube la carga y según el tipo de carga. |
-| `muestra_router.py` | Una muestra de CPU del router (la usa `lanzar.sh`). |
+| `muestras.py` | En el host: CPU (cgroup) y RAM de los CT y CPU del router cada segundo (lo lanza `lanzar.sh`). |
 
 ## Uso
 

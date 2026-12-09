@@ -45,18 +45,12 @@ mkdir -p "$DIR"
 ssh -o BatchMode=yes "$MAC" "rm -rf k6-pruebas/escenarios && mkdir -p k6-pruebas/escenarios"
 scp -q -o BatchMode=yes escenarios/*.js "$MAC:k6-pruebas/escenarios/"
 
-muestras() {  # ts,ct|router,cpu_%,mem_MB  cada ~2 s hasta que lo maten
+muestras() {  # ts,ct|router,cpu_%,mem_MB  cada segundo hasta que lo maten (muestras.py)
   # shellcheck disable=SC2029
-  ssh -o BatchMode=yes "$PVE" "while :; do for ct in $CT_LANDING $CT_TRAEFIK; do
-      pvesh get /nodes/\$(hostname)/lxc/\$ct/status/current --output-format json 2>/dev/null |
-      python3 -c 'import json,sys,time; d=json.load(sys.stdin); print(\"%d,%s,%.1f,%.0f\" % (time.time(), sys.argv[1], 100*d[\"cpu\"]*d[\"cpus\"], d[\"mem\"]/2**20))' \$ct
-    done
-    # El router: con la VPN, todo el trafico de k6 pasa por su WireGuard.
-    python3 /usr/local/lib/carga-router.py $ROUTER_IP $ROUTER_HUELLA 2>/dev/null
-    sleep 1; done" 2>/dev/null
+  ssh -o BatchMode=yes "$PVE" "exec python3 -u /usr/local/lib/carga-muestras.py $ROUTER_IP $ROUTER_HUELLA $CT_LANDING $CT_TRAEFIK" 2>/dev/null
 }
 
-scp -q -o BatchMode=yes muestra_router.py "$PVE:/usr/local/lib/carga-router.py"
+scp -q -o BatchMode=yes muestras.py "$PVE:/usr/local/lib/carga-muestras.py"
 
 for NIVEL in "${NIVELES[@]}"; do
   NOMBRE="$SERIE-$NIVEL"
@@ -79,6 +73,8 @@ for NIVEL in "${NIVELES[@]}"; do
     SALIDA=resultados/$NOMBRE.json \
     bin/k6 run --quiet --no-color escenarios/$ESCENARIO.js 2>&1 | grep -vE '^\s*$|level=warning.*thresholds'" || true
   kill $PM 2>/dev/null; wait $PM 2>/dev/null || true
+  # shellcheck disable=SC2029
+  ssh -o BatchMode=yes "$PVE" "pkill -f '[c]arga-muestras.py'" 2>/dev/null || true
   scp -q -o BatchMode=yes "$MAC:k6-pruebas/resultados/$NOMBRE.json" "$MAC:k6-pruebas/resultados/$NOMBRE.html" "$DIR/" 2>/dev/null || true
   # Si ya falla mas de la mitad, subir mas no ensena nada nuevo.
   FALLOS=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(round(100*d['metrics']['http_req_failed']['values']['rate']))" "$DIR/$NOMBRE.json" 2>/dev/null || echo 100)
