@@ -41,7 +41,8 @@ NOMBRE_DESTINO = {"real": "landing real, directo", "copia": "copia de pruebas, d
 
 def serie_de(p):
     base = p["escenario"] + (f" · {p['ataque']}" if p["ataque"] else "")
-    return f"{base} — {NOMBRE_DESTINO.get(p['destino'], p['destino'])}"
+    ronda = f" ({p['etiqueta']})" if p.get("etiqueta") else ""
+    return f"{base} — {NOMBRE_DESTINO.get(p['destino'], p['destino'])}{ronda}"
 
 
 def leer(carpetas, ct_landing, ct_traefik):

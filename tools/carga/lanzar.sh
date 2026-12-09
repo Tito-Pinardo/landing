@@ -53,7 +53,7 @@ muestras() {  # ts,ct|router,cpu_%,mem_MB  cada segundo hasta que lo maten (mues
 scp -q -o BatchMode=yes muestras.py "$PVE:/usr/local/lib/carga-muestras.py"
 
 for NIVEL in "${NIVELES[@]}"; do
-  NOMBRE="$SERIE-$NIVEL"
+  NOMBRE="$SERIE${ETIQUETA:+-$ETIQUETA}-$NIVEL"
   if [ "$DESTINO" = copia ]; then
     # Cada escalon empieza con la base de pruebas vacia (los limites de los
     # formularios cuentan lo de la ultima hora).
