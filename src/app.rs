@@ -24,7 +24,7 @@ use tower_http::{
 use crate::{
     aitrap,
     config::Config,
-    contact::{self, ContactForm, Limit},
+    contact::{self, ContactForm},
     content::{Content, Lang},
     live::Live,
     render::{self, Page},
@@ -1056,25 +1056,18 @@ async fn submit(
     if st.0.contact_blocked.known(&ip_hash) {
         return Outcome::RateLimited;
     }
-    match contact::check_limits(&st.0.db, &ip_hash).await {
-        Ok(Limit::Ok) => {}
-        Ok(limit) => {
-            st.0.contact_blocked.remember(&ip_hash, &limit);
-            return Outcome::RateLimited;
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "no se pudieron comprobar los límites");
-            return Outcome::Error;
-        }
-    }
     let ua = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
-    match contact::insert(&st.0.db, lang, &msg, &ip_hash, ua, &signal_codes).await {
-        Ok(id) => {
+    match contact::insert_within_limits(&st.0.db, lang, &msg, &ip_hash, ua, &signal_codes).await {
+        Ok(Ok(id)) => {
             tracing::info!(%id, "mensaje de contacto guardado");
             st.0.wake_notifier.notify_one();
             Outcome::Sent
+        }
+        Ok(Err(limit)) => {
+            st.0.contact_blocked.remember(&ip_hash, &limit);
+            Outcome::RateLimited
         }
         Err(e) => {
             tracing::error!(error = %e, "no se pudo guardar el mensaje");

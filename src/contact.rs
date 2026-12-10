@@ -174,9 +174,46 @@ pub enum Limit {
     Global,
 }
 
+/// Cerrojo de la base para guardar mensajes de uno en uno (ver
+/// `insert_within_limits`). Un número cualquiera, solo tiene que ser fijo.
+const LIMITS_LOCK: i64 = 0x636f_6e74_6163_746f; // "contacto"
+
+/// Comprueba los límites y guarda el mensaje como una sola operación.
+///
+/// Comprobar y luego insertar por separado tiene una carrera: con muchos
+/// envíos a la vez todos leen «quedan huecos» antes de que ninguno inserte,
+/// y el tope global se pasaba (586 en 30 s en la prueba de carga, con un tope
+/// de 60 por hora). Aquí la comprobación y la inserción van en una
+/// transacción con un cerrojo de la base (`pg_advisory_xact_lock`): los
+/// envíos pasan de uno en uno, también entre procesos y tras un reinicio, y
+/// el cerrojo se suelta solo al acabar la transacción. Los que no caben no
+/// llegan a escribir nada.
+pub async fn insert_within_limits(
+    db: &PgPool,
+    lang: Lang,
+    msg: &NewMessage,
+    ip_hash: &[u8],
+    user_agent: Option<&str>,
+    ai_signals: &[&str],
+) -> sqlx::Result<Result<Uuid, Limit>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LIMITS_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    let limit = check_limits(&mut *tx, ip_hash).await?;
+    if !matches!(limit, Limit::Ok) {
+        tx.rollback().await?;
+        return Ok(Err(limit));
+    }
+    let id = insert(&mut *tx, lang, msg, ip_hash, user_agent, ai_signals).await?;
+    tx.commit().await?;
+    Ok(Ok(id))
+}
+
 /// Comprueba los límites con una sola consulta (usa los índices por
 /// `(ip_hash, created_at)` y por `created_at`).
-pub async fn check_limits(db: &PgPool, ip_hash: &[u8]) -> sqlx::Result<Limit> {
+async fn check_limits<'e>(db: impl sqlx::PgExecutor<'e>, ip_hash: &[u8]) -> sqlx::Result<Limit> {
     let row = sqlx::query!(
         r#"
         SELECT
@@ -200,8 +237,8 @@ pub async fn check_limits(db: &PgPool, ip_hash: &[u8]) -> sqlx::Result<Limit> {
     })
 }
 
-pub async fn insert(
-    db: &PgPool,
+async fn insert<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     lang: Lang,
     msg: &NewMessage,
     ip_hash: &[u8],

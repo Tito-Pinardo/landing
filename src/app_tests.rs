@@ -422,6 +422,48 @@ async fn rate_limit_per_ip(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn global_limit_holds_under_a_simultaneous_flood(db: PgPool) {
+    // Muchos envíos a la vez desde IPs distintas: comprobar el límite e
+    // insertar por separado dejaba pasar a todos los que leían «quedan
+    // huecos» antes de que nadie insertara (586 en 30 s en la prueba de
+    // carga, con un tope de 60 por hora).
+    let (app, _) = router(db.clone(), config(true));
+    let envios = (0..200).map(|i| {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let ip = format!("198.18.{}.{}", i / 250, i % 250 + 1);
+            send(&app, json_contact(valid_body(), &ip)).await.0
+        })
+    });
+    let estados: Vec<StatusCode> = futures_join(envios).await;
+    let guardados: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_messages")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        guardados,
+        contact::GLOBAL_HOUR,
+        "el tope global no se pasa nunca"
+    );
+    let aceptados = estados.iter().filter(|s| **s == StatusCode::OK).count() as i64;
+    assert_eq!(aceptados, guardados, "cada «enviado» está guardado");
+    assert!(
+        estados
+            .iter()
+            .all(|s| *s == StatusCode::OK || *s == StatusCode::TOO_MANY_REQUESTS),
+        "sin errores: {estados:?}"
+    );
+}
+
+async fn futures_join<T>(tareas: impl Iterator<Item = tokio::task::JoinHandle<T>>) -> Vec<T> {
+    let mut v = Vec::new();
+    for t in tareas.collect::<Vec<_>>() {
+        v.push(t.await.unwrap());
+    }
+    v
+}
+
+#[sqlx::test]
 async fn untrusted_proxy_header_cannot_dodge_the_limit(db: PgPool) {
     // Sin confiar en las cabeceras, todas las peticiones cuentan como la
     // misma IP de conexión aunque cada una diga venir de una IP distinta.
