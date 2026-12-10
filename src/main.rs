@@ -4,26 +4,9 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-mod aitrap;
-mod app;
-#[cfg(test)]
-mod app_tests;
-mod article;
-mod conexiones;
-mod config;
-mod contact;
-mod content;
-mod forge;
-mod live;
-mod minify;
-mod notify;
-mod og;
-mod render;
-mod security;
-mod servidor;
-mod unit;
-mod visits;
-
+use landing::{
+    app, conexiones, config, contact, content, forge, live, notify, og, render, servidor,
+};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::Context;

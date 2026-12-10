@@ -39,7 +39,8 @@ La página de **repos** (`/es/repos/`) enseña los repositorios de mi GitLab, qu
 | `tools/visitas.sh` | Embudo de la medida anónima de visitas (`tools/visitas.sh [días]`): cuántas pestañas llegan a cada paso, por modo, y qué porcentaje de las que entran. Lee la llave de `~/.config/landing/visitas.token` |
 | `assets/og/` | Fuentes (Inter Display y JetBrains Mono, recortadas a alfabeto latino; licencia OFL en `OFL.txt`) de las imágenes para compartir: cada unidad y artículo tiene la suya en `/og/{es,en}/{unit,blog}/<id>.png` (`src/og.rs`: SVG pasado a PNG con resvg la primera vez que se pide y guardado en memoria). `landing dump-og <dir>` las escribe todas para verlas |
 | `migrations/` | Esquema de PostgreSQL |
-| `src/` | Servidor |
+| `src/` | Servidor (`lib.rs` con los módulos, `main.rs` lo arranca) |
+| `fuzz/` | Fuzzing con cargo-fuzz: peticiones HTTP enteras, el formulario y las cabeceras que se leen a mano. Se ejecuta en el generador de carga, no en el CI (`fuzz/README.md`) |
 | `.gitlab-ci.yml` | CI/CD en GitLab (comprobar y desplegar); `.github/workflows/`, el CI de la copia pública |
 | `docs/PLAN.md` | Plan, decisiones y fases |
 
