@@ -12,7 +12,7 @@ use axum::{
     Router,
     body::Body,
     extract::connect_info::MockConnectInfo,
-    http::{Request, StatusCode, header},
+    http::{HeaderValue, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
 use sqlx::PgPool;
@@ -509,6 +509,73 @@ async fn html_form_fallback_without_javascript(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(lang, "en");
+}
+
+#[sqlx::test]
+async fn form_from_another_site_is_refused(db: PgPool) {
+    let (app, _) = router(db.clone(), config(false));
+    let form = "name=Bob&email=bob%40example.com&message=Hello+there%2C+let%27s+talk.&website=";
+    // Un <form> de otra web que apunta aquí: el navegador lo manda con
+    // Sec-Fetch-Site: cross-site (o con su Origin, si es antiguo).
+    for (name, value) in [
+        ("sec-fetch-site", "cross-site"),
+        ("origin", "https://otra.example"),
+    ] {
+        let req = Request::post("/en/contact")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(name, value)
+            .body(Body::from(form))
+            .unwrap();
+        let (status, _, _) = send(&app, req).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {value}");
+    }
+    let mut req = json_contact(valid_body(), "203.0.113.20");
+    req.headers_mut()
+        .insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    let (status, _, body) = send(&app, req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("\"forbidden\""));
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_messages")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    // Desde la propia web sí entra.
+    let mut req = json_contact(valid_body(), "203.0.113.21");
+    req.headers_mut()
+        .insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    req.headers_mut().insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://example.org"),
+    );
+    let (status, _, _) = send(&app, req).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn bad_json_does_not_describe_the_api(db: PgPool) {
+    let (app, _) = router(db, config(false));
+    for (uri, ctype, body) in [
+        ("/api/contact", "application/json", r#"{"name":"#),
+        ("/api/contact", "application/json", r#"{"name":5}"#),
+        ("/api/contact", "text/plain", "{}"),
+        ("/api/flags", "application/json", "x"),
+        ("/api/visita", "application/json", r#"{"step":1}"#),
+    ] {
+        let req = Request::post(uri)
+            .header(header::CONTENT_TYPE, ctype)
+            .body(Body::from(body))
+            .unwrap();
+        let (status, _, reply) = send(&app, req).await;
+        assert!(status.is_client_error(), "{uri} {body}: {status}");
+        let reply: serde_json::Value = serde_json::from_str(&reply).expect("JSON");
+        assert_eq!(
+            reply,
+            serde_json::json!({ "ok": false, "error": "invalid" }),
+            "{uri} {body}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

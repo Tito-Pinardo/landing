@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use axum::{
     Form, Json, Router,
     body::Body,
-    extract::{ConnectInfo, Path, Query, RawQuery, State},
+    extract::{ConnectInfo, FromRequest, Path, Query, RawQuery, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -876,7 +876,7 @@ struct VisitStep {
     mode: String,
 }
 
-async fn visit_step(State(st): State<AppState>, Json(body): Json<VisitStep>) -> Response {
+async fn visit_step(State(st): State<AppState>, JsonApi(body): JsonApi<VisitStep>) -> Response {
     if !VISIT_STEPS.contains(&body.step.as_str()) || !VISIT_MODES.contains(&body.mode.as_str()) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
@@ -951,13 +951,40 @@ struct FlagSubmit {
     flag: String,
 }
 
+/// `Json` de axum que, si el cuerpo no vale, responde lo mismo para todo
+/// (`{"ok":false,"error":"invalid"}`) con el código de axum (400, 415,
+/// 422, 413). El de serie devuelve en texto el error del analizador, con
+/// nombres de campos, tipos y posición: no hace daño, pero no le sirve a
+/// nadie más que a quien tantea la API.
+struct JsonApi<T>(T);
+
+impl<S, T> FromRequest<S> for JsonApi<T>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(v)) => Ok(Self(v)),
+            Err(rejection) => Err((
+                rejection.status(),
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(serde_json::json!({ "ok": false, "error": "invalid" })),
+            )
+                .into_response()),
+        }
+    }
+}
+
 /// Entrega de una bandera: el servidor también la comprueba (con su hash)
 /// antes de contarla, así el recuento no se infla mandando ids a mano.
 async fn flag_submit(
     State(st): State<AppState>,
     peer: ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<FlagSubmit>,
+    JsonApi(body): JsonApi<FlagSubmit>,
 ) -> Response {
     let hash = hex::encode(Sha256::digest(body.flag.trim().as_bytes()));
     let Some(flag) = st.0.content.site.flags.iter().find(|f| f.sha256 == hash) else {
@@ -1014,6 +1041,8 @@ pub enum Outcome {
     Invalid(Vec<&'static str>),
     RateLimited,
     Captcha,
+    /// Mandado desde una página de otra web (ver `security::same_origin`).
+    CrossSite,
     Error,
 }
 
@@ -1025,6 +1054,10 @@ async fn submit(
     peer: Option<&ConnectInfo<SocketAddr>>,
 ) -> Outcome {
     let cfg = &st.0.cfg;
+    if !security::same_origin(headers, &cfg.public_url) {
+        tracing::info!("contacto rechazado: viene de otra web");
+        return Outcome::CrossSite;
+    }
     let signals = aitrap::detect(&form, &st.0.canary);
     // A un bot no se le dice que le hemos pillado. Si además ha seguido la
     // nota para asistentes, no es un bot de spam sino una IA mandando un
@@ -1095,7 +1128,7 @@ async fn contact_json(
     Query(q): Query<LangQuery>,
     peer: ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(form): Json<ContactForm>,
+    JsonApi(form): JsonApi<ContactForm>,
 ) -> Response {
     let lang = q
         .lang
@@ -1135,6 +1168,14 @@ async fn contact_json(
                 fields: vec![],
             },
         ),
+        Outcome::CrossSite => (
+            StatusCode::FORBIDDEN,
+            ContactReply {
+                ok: false,
+                error: Some("forbidden"),
+                fields: vec![],
+            },
+        ),
         Outcome::Error => (
             StatusCode::SERVICE_UNAVAILABLE,
             ContactReply {
@@ -1165,7 +1206,7 @@ async fn contact_form(
         Outcome::Sent => (StatusCode::OK, "ok"),
         Outcome::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
         Outcome::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
-        Outcome::Captcha => (StatusCode::FORBIDDEN, "error"),
+        Outcome::Captcha | Outcome::CrossSite => (StatusCode::FORBIDDEN, "error"),
         Outcome::Error => (StatusCode::SERVICE_UNAVAILABLE, "error"),
     };
     let message = c.contact(key);

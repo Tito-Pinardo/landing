@@ -78,6 +78,23 @@ pub fn client_ip(
     peer.map(|c| c.0.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]))
 }
 
+/// ¿La petición sale de una página de la propia web? Un formulario se
+/// puede mandar desde cualquier sitio (un `<form>` ajeno que apunte aquí no
+/// necesita permiso del navegador), y así otra web haría que sus visitantes
+/// nos enviaran mensajes con su IP, esquivando el tope por IP. Los
+/// navegadores dicen de dónde viene la petición: `Sec-Fetch-Site` (todos
+/// los actuales) y, si no, `Origin`. Sin ninguna de las dos (curl, scripts)
+/// se deja pasar: no es un navegador engañado y los topes siguen valiendo.
+pub fn same_origin(headers: &HeaderMap, public_url: &str) -> bool {
+    if let Some(site) = headers.get("sec-fetch-site") {
+        return matches!(site.as_bytes(), b"same-origin" | b"none");
+    }
+    match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        Some(origin) => origin.eq_ignore_ascii_case(public_url.trim_end_matches('/')),
+        None => true,
+    }
+}
+
 /// Hash con sal de la IP: deja limitar envíos sin guardar la IP.
 pub fn ip_hash(salt: &str, ip: IpAddr) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -115,6 +132,45 @@ mod tests {
             client_ip(&h, Some(&peer), true),
             IpAddr::from([198, 51, 100, 1])
         );
+    }
+
+    #[test]
+    fn only_own_pages_may_post() {
+        let url = "https://titopinardogutierrez.com";
+        let with = |pairs: &[(&'static str, &'static str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.insert(*k, HeaderValue::from_static(v));
+            }
+            h
+        };
+        assert!(same_origin(&HeaderMap::new(), url));
+        assert!(same_origin(
+            &with(&[("sec-fetch-site", "same-origin")]),
+            url
+        ));
+        assert!(!same_origin(
+            &with(&[("sec-fetch-site", "cross-site")]),
+            url
+        ));
+        assert!(!same_origin(&with(&[("sec-fetch-site", "same-site")]), url));
+        assert!(same_origin(
+            &with(&[("origin", "https://titopinardogutierrez.com")]),
+            url
+        ));
+        assert!(!same_origin(
+            &with(&[("origin", "https://otra.example")]),
+            url
+        ));
+        assert!(!same_origin(&with(&[("origin", "null")]), url));
+        // Sec-Fetch-Site manda aunque Origin diga otra cosa
+        assert!(!same_origin(
+            &with(&[
+                ("sec-fetch-site", "cross-site"),
+                ("origin", "https://titopinardogutierrez.com")
+            ]),
+            url
+        ));
     }
 
     #[test]
