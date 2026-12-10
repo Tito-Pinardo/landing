@@ -20,6 +20,7 @@ mod notify;
 mod og;
 mod render;
 mod security;
+mod servidor;
 mod unit;
 mod visits;
 
@@ -223,22 +224,17 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(conexiones::POR_DEFECTO);
-    // tap_io: además de quitar Nagle, hace que axum sepa sacar la IP del
-    // cliente (ConnectInfo) de una escucha que no es un TcpListener a secas.
-    let listener = axum::serve::ListenerExt::tap_io(
-        conexiones::Limitado::new(
-            listen(bind).with_context(|| format!("escuchando en {bind}"))?,
-            max_conexiones,
-        ),
-        |c: &mut conexiones::Conexion| c.sin_nagle(),
+    let espera = std::env::var("LANDING_ESPERA_CABECERAS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(servidor::ESPERA_POR_DEFECTO);
+    let escucha = conexiones::Limitado::new(
+        listen(bind).with_context(|| format!("escuchando en {bind}"))?,
+        max_conexiones,
     );
-    tracing::info!(%bind, max_conexiones, "listo");
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown())
-    .await?;
+    tracing::info!(%bind, max_conexiones, espera_s = espera.as_secs(), "listo");
+    servidor::servir(escucha, router, espera, shutdown()).await;
     if let Err(e) = visits.flush(&db).await {
         tracing::error!(error = %e, "no se pudieron guardar las últimas visitas");
     }
