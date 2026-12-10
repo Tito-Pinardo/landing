@@ -87,8 +87,12 @@ GEN=usuario@pc       # OpenSSH Server de Windows; cmd.exe como shell
 GEN_SO=windows
 ```
 
-`GEN_SO=linux` para un Linux (por ejemplo el propio host, que no tiene el
-cable de por medio). `MAXVUS` sube el techo de usuarios virtuales de
+`GEN_SO=linux` para un Linux. Lo normal es una máquina dedicada en la red
+de casa, con k6 instalado por la infraestructura como código, más puertos
+de salida (`ip_local_port_range` 1024-65535, `tcp_tw_reuse`) y más ficheros
+abiertos. Con los valores de serie de Linux, a partir de unos miles de
+usuarios a la vez k6 se queda sin puertos (`connect: cannot assign requested
+address`): son fallos del generador, no de la web. `MAXVUS` sube el techo de usuarios virtuales de
 `saturacion` y `abuso` (4000 por defecto).
 
 ```bash
