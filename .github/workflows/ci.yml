@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Solo lee el código: el token de GitHub no puede escribir en el repo.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # Las consultas se comprueban contra los datos de .sqlx (cargo sqlx prepare).
@@ -25,11 +29,11 @@ jobs:
       # Solo la usan las pruebas (#[sqlx::test] crea una base por prueba).
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -40,7 +44,7 @@ jobs:
         run: ./target/release/landing dump-assets /tmp/min && for f in /tmp/min/*.js; do node --check "$f"; done && cp static/rack3d.min.js /tmp/min/rack3d.mjs && node --check /tmp/min/rack3d.mjs
       - name: Pruebas del resumen semanal (Python, sin red)
         run: python3 -m unittest tools/digest/test_digest.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.ref == 'refs/heads/main'
         with:
           name: landing-linux-x86_64
