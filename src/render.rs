@@ -12,12 +12,16 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::article::{Article, ArticleText};
+use axum::http::HeaderValue;
+
 use crate::content::{Content, Lang, ProjectStatus, Texts, ZONES};
 use crate::unit::{MAP_H, MAP_W, Unit, UnitText};
 
 pub struct Page {
     pub body: Bytes,
-    pub etag: String,
+    /// Las ETag de cada variante ya hechas cabecera (sin brotli, gzip y
+    /// brotli): se calculan una vez y cada respuesta solo las clona.
+    etags: [HeaderValue; 3],
     /// La misma página comprimida (brotli y gzip, a máxima calidad), una sola
     /// vez, fuera de las peticiones (`warm_*`, al arrancar): una petición no
     /// espera nunca a una compresión, se lleva lo que ya esté hecho. Vacío
@@ -68,9 +72,18 @@ impl Encoding {
 impl Page {
     pub fn from_bytes(body: Bytes) -> Page {
         let etag = format!("\"{}\"", &hex::encode(Sha256::digest(&body))[..16]);
+        let tagged = |suffix: &str| {
+            HeaderValue::from_str(&format!("{}-{suffix}\"", etag.trim_end_matches('"')))
+                .expect("ETag de caracteres hexadecimales")
+        };
+        let etags = [
+            HeaderValue::from_str(&etag).expect("ETag de caracteres hexadecimales"),
+            tagged("gz"),
+            tagged("br"),
+        ];
         Page {
             body,
-            etag,
+            etags,
             br: OnceLock::new(),
             gz: OnceLock::new(),
         }
@@ -111,19 +124,18 @@ impl Page {
 
     /// Cuerpo, `Content-Encoding` y ETag de la variante que toca. Cada
     /// variante lleva su ETag (no son los mismos bytes).
-    pub fn variant(&self, enc: Encoding) -> (Bytes, Option<&'static str>, String) {
-        let tagged = |suffix: &str| format!("{}-{suffix}\"", self.etag.trim_end_matches('"'));
+    pub fn variant(&self, enc: Encoding) -> (Bytes, Option<&'static str>, HeaderValue) {
         if enc == Encoding::Br
             && let Some(b) = Self::ready(&self.br)
         {
-            return (b.clone(), Some("br"), tagged("br"));
+            return (b.clone(), Some("br"), self.etags[2].clone());
         }
         if matches!(enc, Encoding::Br | Encoding::Gzip)
             && let Some(g) = Self::ready(&self.gz)
         {
-            return (g.clone(), Some("gzip"), tagged("gz"));
+            return (g.clone(), Some("gzip"), self.etags[1].clone());
         }
-        (self.body.clone(), None, self.etag.clone())
+        (self.body.clone(), None, self.etags[0].clone())
     }
 }
 

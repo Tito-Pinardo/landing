@@ -587,22 +587,31 @@ async fn repos_page(
 }
 
 fn serve_page(page: &Page, req: &HeaderMap, cache: &'static str) -> Response {
-    serve_precompressed(page, req, "text/html; charset=utf-8", cache)
+    serve_precompressed(
+        page,
+        req,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+        cache,
+    )
 }
 
 /// Respuesta de algo ya comprimido al crearlo (`Page`): la variante que
 /// acepte el cliente, o 304 si ya la tiene. La capa de compresión no toca
 /// lo que ya lleva `Content-Encoding`.
-fn serve_precompressed(page: &Page, req: &HeaderMap, mime: &str, cache: &'static str) -> Response {
+fn serve_precompressed(
+    page: &Page,
+    req: &HeaderMap,
+    mime: HeaderValue,
+    cache: &'static str,
+) -> Response {
     let accept = req
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok());
     let (body, encoding, etag) = page.variant(render::Encoding::pick(accept));
-    let etag = HeaderValue::from_str(&etag).expect("etag válido");
     let mut res = if req.get(header::IF_NONE_MATCH) == Some(&etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut r = ([(header::CONTENT_TYPE, mime.to_owned())], body).into_response();
+        let mut r = ([(header::CONTENT_TYPE, mime)], body).into_response();
         if let Some(e) = encoding {
             r.headers_mut()
                 .insert(header::CONTENT_ENCODING, HeaderValue::from_static(e));
@@ -663,7 +672,9 @@ async fn asset(
     };
     // CSS, JS y SVG: ya minificados y comprimidos al arrancar.
     if let Some(page) = st.0.min_assets.get(&path) {
-        return serve_precompressed(page, &headers, file.metadata.mimetype(), cache);
+        let mime = HeaderValue::from_str(file.metadata.mimetype())
+            .unwrap_or(HeaderValue::from_static("application/octet-stream"));
+        return serve_precompressed(page, &headers, mime, cache);
     }
     // El resto (imágenes, PDF), tal cual.
     let etag = format!("\"{}\"", &hex::encode(file.metadata.sha256_hash())[..16]);
