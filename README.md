@@ -68,6 +68,8 @@ cargo sqlx prepare -- --all-targets   # al cambiar alguna consulta
 | `PUBLIC_URL` | no | URL canónica (por defecto `https://titopinardogutierrez.com`) |
 | `TRUST_PROXY_HEADERS` | no | `true` solo si el tráfico llega únicamente por Traefik y Cloudflare |
 | `DB_MAX_CONNECTIONS` | no | Tamaño del pool (8) |
+| `LANDING_MAX_CONEXIONES` | no | Conexiones abiertas a la vez (8192); las que sobran esperan en la cola del kernel |
+| `LANDING_ESPERA_CABECERAS` | no | Segundos sin petición antes de cerrar una conexión (10); mayor que lo que el proxy guarda una conexión quieta |
 | `MATRIX_HOMESERVER`, `MATRIX_ACCESS_TOKEN`, `MATRIX_ROOM_ID` | no (juntas) | Aviso de mensajes nuevos |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` | no (juntas) | Captcha de Cloudflare |
 | `GITHUB_USER` | no | Actividad pública reciente en "Ahora mismo" |

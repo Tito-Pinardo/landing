@@ -28,10 +28,12 @@ use tower::ServiceExt;
 
 use crate::conexiones::Limitado;
 
-/// Segundos para recibir la cabecera de cada petición si no se dice otra cosa
-/// (`LANDING_ESPERA_CABECERAS`). Mayor que lo que Traefik guarda una conexión
-/// quieta hacia la web, para que no use una que la web está cerrando.
-pub const ESPERA_POR_DEFECTO: Duration = Duration::from_secs(120);
+/// Segundos sin petición antes de cerrar una conexión si no se dice otra
+/// cosa (`LANDING_ESPERA_CABECERAS`): quien no interactúa con la página no
+/// ocupa plaza. Tiene que ser mayor que lo que el proxy guarda una conexión
+/// quieta hacia la web (Traefik, 5 s), para que no use una que la web está
+/// cerrando.
+pub const ESPERA_POR_DEFECTO: Duration = Duration::from_secs(10);
 
 /// Lo que se espera a las peticiones en curso al apagar.
 const GRACIA: Duration = Duration::from_secs(10);
