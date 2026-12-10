@@ -103,3 +103,19 @@ CARGA_ENV=~/.config/carga-windows.env ./lanzar.sh saturacion copia 2000 4000 600
 pet/s; por cable de 1 Gbps, ~6000 páginas/s (el cable lleno; la landing a
 menos de un núcleo). Antes de medir, mirar la carga del host (`uptime`): con
 el host ocupado las cifras no valen.
+
+## Auditoría de seguridad
+
+`auditoria.sh <url>` se ejecuta **en el CT 138** contra una instancia de
+pruebas (nunca producción: manda formularios de verdad):
+
+- **fuerza bruta** de la llave de `/api/visitas` y de las banderas (ffuf con SecLists);
+- **ráfaga** al formulario (k6, `escenarios/rafaga.js`): el tope por IP se cumple y ninguna respuesta enseña rutas, trazas ni SQL;
+- **inyección SQL** con sqlmap en cada entrada (JSON, formulario, consulta y ruta);
+- **recorrido de rutas** (LFI) y rutas escondidas;
+- **nuclei** y **OWASP ZAP** (araña y escaneo activo).
+
+El fuzzing del código va aparte, en `fuzz/` (`fuzz/README.md`). Resultados
+del 10-12 en la nota de Obsidian «Web personal - Auditoria de seguridad
+2026-12-10».
+
