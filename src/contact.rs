@@ -178,16 +178,24 @@ pub enum Limit {
 /// `insert_within_limits`). Un número cualquiera, solo tiene que ser fijo.
 const LIMITS_LOCK: i64 = 0x636f_6e74_6163_746f; // "contacto"
 
+/// Fila de escritura dentro del proceso: quien espera para guardar no tiene
+/// una conexión de la base cogida mientras tanto (el pool es pequeño).
+static ESCRITURA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Comprueba los límites y guarda el mensaje como una sola operación.
 ///
 /// Comprobar y luego insertar por separado tiene una carrera: con muchos
 /// envíos a la vez todos leen «quedan huecos» antes de que ninguno inserte,
 /// y el tope global se pasaba (586 en 30 s en la prueba de carga, con un tope
-/// de 60 por hora). Aquí la comprobación y la inserción van en una
-/// transacción con un cerrojo de la base (`pg_advisory_xact_lock`): los
-/// envíos pasan de uno en uno, también entre procesos y tras un reinicio, y
-/// el cerrojo se suelta solo al acabar la transacción. Los que no caben no
-/// llegan a escribir nada.
+/// de 60 por hora). Por eso la decisión final va en una transacción con un
+/// cerrojo de la base (`pg_advisory_xact_lock`): los envíos pasan de uno en
+/// uno, también entre procesos y tras un reinicio, y el cerrojo se suelta
+/// solo al acabar la transacción. Los que no caben no escriben nada.
+///
+/// Antes, dos filtros para que una inundación no haga cola en la base:
+/// una comprobación sin cerrojo (en paralelo; si ya no cabe, fuera) y la
+/// fila del proceso, que no ocupa conexiones de la base mientras espera.
+/// La comprobación buena es siempre la de dentro del cerrojo.
 pub async fn insert_within_limits(
     db: &PgPool,
     lang: Lang,
@@ -196,6 +204,11 @@ pub async fn insert_within_limits(
     user_agent: Option<&str>,
     ai_signals: &[&str],
 ) -> sqlx::Result<Result<Uuid, Limit>> {
+    let previa = check_limits(db, ip_hash).await?;
+    if !matches!(previa, Limit::Ok) {
+        return Ok(Err(previa));
+    }
+    let _turno = ESCRITURA.lock().await;
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(LIMITS_LOCK)
